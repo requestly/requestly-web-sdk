@@ -232,12 +232,15 @@ export class SessionRecorder {
 
   /**
    * The top page's origin, when this frame has the same origin as the top page. Otherwise null:
-   * reading another origin's location throws, and an opaque origin ('null') cannot be a postMessage target.
+   * reading another origin's `origin` throws, and an opaque origin ('null') cannot be a postMessage target.
+   * Uses the documents' own origins (`window.origin`), not their URLs' (`location.origin`): an about:blank
+   * or srcdoc iframe inherits its parent's origin while its URL's origin is 'null'.
    */
   #getTopOriginIfSameOrigin(): string | null {
     try {
-      const topOrigin = window.top.location.origin;
-      if (topOrigin && topOrigin !== 'null' && topOrigin === window.location.origin) {
+      const ownOrigin = window.origin;
+      const topOrigin = window.top.origin;
+      if (ownOrigin && ownOrigin !== 'null' && topOrigin === ownOrigin) {
         return topOrigin;
       }
     } catch (e) {
@@ -287,8 +290,9 @@ export class SessionRecorder {
    * malformed payloads.
    */
   #getTrustedRelayPayload(message: MessageEvent): RelayEventMessagePayload | null {
-    const ownOrigin = window.location.origin;
-    if (ownOrigin === 'null' || message.origin !== ownOrigin) {
+    // the document's origin, which is what message.origin reports for the sender too
+    const ownOrigin = window.origin;
+    if (!ownOrigin || ownOrigin === 'null' || message.origin !== ownOrigin) {
       return null;
     }
 
