@@ -1,4 +1,4 @@
-import { record, getRecordConsolePlugin, PLUGIN_NAME as CONSOLE_PLUGIN, EventType, recordOptions } from 'rrweb';
+import { record, getRecordConsolePlugin, EventType, recordOptions } from 'rrweb';
 import {
   Environment,
   NetworkEventData,
@@ -17,6 +17,7 @@ import { Storage, StorageType, StorageEventData } from '../storage';
 const POST_MESSAGE_SOURCE = 'requestly:websdk:sessionRecorder';
 const RELAY_EVENT_MESSAGE_ACTION = 'relayEventToTopDocument';
 const DEFAULT_MAX_DURATION = 5 * 60 * 1000;
+const MAX_FRAME_DEPTH = 50;
 
 interface RelayEventMessagePayload {
   eventType: RQSessionEventType;
@@ -57,17 +58,16 @@ export class SessionRecorder {
       this.#captureEnvironment();
 
       window.addEventListener('message', (message) => {
-        if (message.data.source !== POST_MESSAGE_SOURCE) {
+        const payload = this.#getTrustedRelayPayload(message);
+        if (!payload) {
           return;
         }
 
-        if (message.data.action === RELAY_EVENT_MESSAGE_ACTION) {
-          const { eventType, event, url } = message.data.payload as RelayEventMessagePayload;
-          this.#addEvent(eventType, {
-            ...event,
-            frameUrl: url,
-          });
-        }
+        const { eventType, event, url } = payload;
+        this.#addEvent(eventType, {
+          ...event,
+          frameUrl: url,
+        });
       });
     }
   }
@@ -80,27 +80,23 @@ export class SessionRecorder {
 
     const commonRrwebOptions: Partial<recordOptions<unknown>> = {
       recordAfter: 'DOMContentLoaded',
-      recordCrossOriginIframes: true,
+      // With this on, rrweb in a cross-origin frame posts every event it records to window.parent with
+      // target origin '*', and rrweb in the top page accepts events from any embedded frame.
+      // Cross-origin frames are not recorded, so it stays off. Same-origin frames are recorded by the
+      // top page's rrweb directly and need no messages.
+      recordCrossOriginIframes: false,
       blockClass: 'rq-element',
     };
 
     if (this.#options.relayEventsToTop) {
-      if (this.#isCrossDomainFrame()) {
-        // RRWeb already handles events for same domain frames
-        this.#stopRecording = record({
-          plugins,
-          ...commonRrwebOptions,
-          emit: (event) => {
-            if (event.type === EventType.Plugin && event.data.plugin === CONSOLE_PLUGIN) {
-              this.#relayEventToTopDocument(RQSessionEventType.RRWEB, event);
-            }
-          },
+      // Only a frame with the top page's origin relays its network events, and only to that origin.
+      // A frame of any other origin records nothing, so nothing it sees reaches a page of another origin.
+      const topOrigin = this.#getTopOriginIfSameOrigin();
+      if (topOrigin) {
+        this.#interceptNetworkRequests((event) => {
+          this.#relayEventToTopDocument(RQSessionEventType.NETWORK, event, topOrigin);
         });
       }
-
-      this.#interceptNetworkRequests((event) => {
-        this.#relayEventToTopDocument(RQSessionEventType.NETWORK, event);
-      });
 
       return;
     }
@@ -234,15 +230,95 @@ export class SessionRecorder {
     previousStorageEvents[event.storageType].push(event);
   };
 
-  #isCrossDomainFrame(): boolean {
+  /**
+   * The top page's origin, when this frame has the same origin as the top page. Otherwise null:
+   * reading another origin's location throws, and an opaque origin ('null') cannot be a postMessage target.
+   */
+  #getTopOriginIfSameOrigin(): string | null {
     try {
-      if (window.parent.document !== null) {
-        // can access parent frame -> not a cross domain frame
+      const topOrigin = window.top.location.origin;
+      if (topOrigin && topOrigin !== 'null' && topOrigin === window.location.origin) {
+        return topOrigin;
+      }
+    } catch (e) {
+      // the top page has another origin
+    }
+
+    return null;
+  }
+
+  /**
+   * True when the message was sent by a frame nested anywhere inside this window, at any depth.
+   * `parent` is readable on windows of any origin, so the walk works through cross-origin frames.
+   */
+  #isDescendantFrame(source: MessageEventSource | null): boolean {
+    if (!source || source === window) {
+      return false;
+    }
+
+    let frame = source as Window;
+    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
+      let parent: Window;
+      try {
+        parent = frame.parent;
+      } catch (e) {
         return false;
       }
-    } catch (e) {}
 
-    return true;
+      if (!parent || parent === frame) {
+        // reached a top-level window that is not this one
+        return false;
+      }
+
+      if (parent === window) {
+        return true;
+      }
+
+      frame = parent;
+    }
+
+    return false;
+  }
+
+  /**
+   * The relayed network event in a message, when the message is one this page should record:
+   * sent by a frame inside this page, from this page's origin, carrying a network event.
+   * Everything else returns null and is dropped: other origins, other windows, other event types,
+   * malformed payloads.
+   */
+  #getTrustedRelayPayload(message: MessageEvent): RelayEventMessagePayload | null {
+    const ownOrigin = window.location.origin;
+    if (ownOrigin === 'null' || message.origin !== ownOrigin) {
+      return null;
+    }
+
+    if (!this.#isDescendantFrame(message.source)) {
+      return null;
+    }
+
+    const data = message.data;
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      data.source !== POST_MESSAGE_SOURCE ||
+      data.action !== RELAY_EVENT_MESSAGE_ACTION
+    ) {
+      return null;
+    }
+
+    const payload = data.payload;
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      payload.eventType !== RQSessionEventType.NETWORK ||
+      !payload.event ||
+      typeof payload.event !== 'object' ||
+      typeof payload.url !== 'string'
+    ) {
+      return null;
+    }
+
+    return payload as RelayEventMessagePayload;
   }
 
   #captureEnvironment(): void {
@@ -285,7 +361,7 @@ export class SessionRecorder {
     return emptySessionEvents;
   }
 
-  #relayEventToTopDocument(eventType: RQSessionEventType, event: RQSessionEvent): void {
+  #relayEventToTopDocument(eventType: RQSessionEventType, event: RQSessionEvent, topOrigin: string): void {
     window.top.postMessage(
       {
         source: POST_MESSAGE_SOURCE,
@@ -296,7 +372,7 @@ export class SessionRecorder {
           url: this.#url,
         } as RelayEventMessagePayload,
       },
-      '*',
+      topOrigin,
     );
   }
 
