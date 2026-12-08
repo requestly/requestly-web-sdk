@@ -55,6 +55,7 @@
     "rrweb": "2.0.0-alpha.14"
   },
   "overrides": {
+    "cross-spawn": "7.1.2",
     "serialize-javascript": "7.1.4"
   }
 }
