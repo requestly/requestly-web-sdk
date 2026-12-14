@@ -5,9 +5,16 @@ export enum ApiType {
 
 export type NetworkHeaders = Record<string, string>;
 
+export interface RequestBodyCaptureContext {
+  method: string;
+  url: string;
+}
+
+export type CaptureRequestBodyOption = boolean | ((request: RequestBodyCaptureContext) => boolean | Promise<boolean>);
+
 export interface NetworkInterceptOptions {
   overrideResponse?: boolean;
-  captureRequestBody?: boolean | (() => boolean);
+  captureRequestBody?: CaptureRequestBodyOption;
 }
 
 export enum RequestBodyErrorCode {
@@ -17,7 +24,9 @@ export enum RequestBodyErrorCode {
 
 export interface NetworkRequestBody {
   text?: string;
+  encoding?: 'base64';
   size?: number;
+  contentType?: string;
   error?: RequestBodyErrorCode;
 }
 

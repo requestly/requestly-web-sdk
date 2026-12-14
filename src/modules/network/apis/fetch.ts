@@ -1,36 +1,55 @@
 import { getInterceptRecordForUrl } from '../interceptors';
 import { ApiType, NetworkInterceptorArgs, NetworkRequestBody } from '../types';
 import {
+  captureRequestBody,
   convertSearchParamsToJSON,
   getAbsoluteUrl,
   getCustomResponse,
+  getRequestBodyCaptureDecision,
+  getRequestBodySize,
   isJsonResponse,
+  isStreamBody,
   jsonifyIfPossible,
   parseHeaders,
-  readRequestBody,
-  shouldCaptureRequestBody,
+  RequestBodyCaptureDecision,
+  requestBodyFromBytes,
 } from '../utils';
+
+interface FetchBodyCapture {
+  decision: RequestBodyCaptureDecision;
+  knownSize?: number;
+  unreadable?: boolean;
+}
 
 const getInterceptorArgs = async (
   url: string,
   request: Request,
   response: Response,
   responseTime: number,
-  requestBodySource?: unknown,
+  capture: FetchBodyCapture,
 ): Promise<NetworkInterceptorArgs> => {
   const method = request.method;
   const requestHeaders = parseHeaders(request.headers);
+  const contentType = request.headers.get('content-type') || undefined;
   let requestData: unknown;
   let requestBody: NetworkRequestBody;
 
-  if (requestBodySource !== undefined) {
-    requestBody = await readRequestBody(requestBodySource, () => request.clone().blob());
-  }
-
   if (method === 'POST') {
-    requestData = jsonifyIfPossible(await request.text());
+    if (await capture.decision) {
+      // one read serves both requestData and requestBody
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      requestData = jsonifyIfPossible(new TextDecoder().decode(bytes));
+      requestBody = requestBodyFromBytes(bytes, contentType);
+    } else {
+      requestData = jsonifyIfPossible(await request.text());
+    }
   } else {
     requestData = convertSearchParamsToJSON(url);
+    requestBody = await captureRequestBody(capture.decision, {
+      knownSize: capture.knownSize,
+      unreadable: capture.unreadable,
+      open: () => ({ stream: request.body, contentType }),
+    });
   }
 
   const responseData = await response.text();
@@ -55,44 +74,77 @@ const getInterceptorArgs = async (
   };
 };
 
+// The request fetch sends: init's method, headers and body replace those of a Request input.
+const getRequest = (resource: RequestInfo, initOptions: RequestInit): Request => {
+  if (!(resource instanceof Request)) {
+    return new Request(resource.toString(), initOptions);
+  }
+
+  const request = resource.clone();
+  if (Object.keys(initOptions).length === 0 || isStreamBody(initOptions.body)) {
+    return request;
+  }
+
+  try {
+    return new Request(request, initOptions);
+  } catch (e) {
+    return resource.clone();
+  }
+};
+
+const getBodyCapture = (
+  resource: RequestInfo,
+  initOptions: RequestInit,
+  request: Request,
+  url: string,
+): FetchBodyCapture => {
+  const { interceptor, captureRequestBody } = getInterceptRecordForUrl(url) || {};
+  const decision = interceptor ? getRequestBodyCaptureDecision(request.method, url, captureRequestBody) : false;
+  if (decision === false) {
+    return { decision };
+  }
+
+  const hasInitBody = initOptions.body !== undefined && initOptions.body !== null;
+  if (hasInitBody) {
+    return {
+      decision,
+      knownSize: getRequestBodySize(initOptions.body),
+      unreadable: isStreamBody(initOptions.body),
+    };
+  }
+
+  return { decision, knownSize: resource instanceof Request ? undefined : 0 };
+};
+
 const _fetch = fetch;
 
 // @ts-ignore
 fetch = async (resource: RequestInfo, initOptions: RequestInit = {}) => {
   const getOriginalResponse = (): Promise<Response> => _fetch(resource, initOptions);
 
-  let request: Request;
-  if (resource instanceof Request) {
-    request = resource.clone();
-  } else {
-    request = new Request(resource.toString(), initOptions);
-  }
-
+  const request = getRequest(resource, initOptions || {});
   const url = getAbsoluteUrl(request.url);
+  const bodyCapture = getBodyCapture(resource, initOptions || {}, request, url);
+
   const startTime = performance.now();
   const originalResponse = await getOriginalResponse();
   const responseTime = Math.floor(performance.now() - startTime);
 
-  const { interceptor, overrideResponse, captureRequestBody } = getInterceptRecordForUrl(url) || {};
+  const { interceptor, overrideResponse } = getInterceptRecordForUrl(url) || {};
 
   if (!interceptor) {
     return originalResponse;
   }
 
   const response = originalResponse.clone();
-  let requestBodySource: unknown;
-
-  if (shouldCaptureRequestBody(request.method, captureRequestBody)) {
-    requestBodySource = initOptions?.body ?? (resource instanceof Request ? resource : null);
-  }
 
   if (!overrideResponse) {
     // do not wait for interceptor to finish execution
-    getInterceptorArgs(url, request, response, responseTime, requestBodySource).then(interceptor);
+    getInterceptorArgs(url, request, response, responseTime, bodyCapture).then(interceptor);
     return originalResponse;
   }
 
-  const interceptorArgs = await getInterceptorArgs(url, request, response, responseTime, requestBodySource);
+  const interceptorArgs = await getInterceptorArgs(url, request, response, responseTime, bodyCapture);
   const customResponse = await getCustomResponse(interceptor, interceptorArgs, isJsonResponse(response));
 
   if (!customResponse) {

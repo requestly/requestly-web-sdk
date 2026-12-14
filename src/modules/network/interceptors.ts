@@ -1,10 +1,10 @@
-import { NetworkInterceptOptions, NetworkInterceptor } from './types';
+import { CaptureRequestBodyOption, NetworkInterceptOptions, NetworkInterceptor } from './types';
 
 export interface InterceptRecord {
   urlPattern: RegExp;
   interceptor: NetworkInterceptor;
   overrideResponse: boolean;
-  captureRequestBody: boolean | (() => boolean);
+  captureRequestBody: CaptureRequestBodyOption;
 }
 
 const records: InterceptRecord[] = [];

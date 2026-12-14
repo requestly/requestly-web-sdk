@@ -1,13 +1,23 @@
 import { getInterceptRecordForUrl } from '../interceptors';
-import { ApiType, NetworkHeaders, NetworkInterceptorArgs, NetworkRequestBody } from '../types';
+import { ApiType, NetworkHeaders, NetworkInterceptorArgs } from '../types';
 import {
+  captureRequestBody,
   convertSearchParamsToJSON,
   getAbsoluteUrl,
   getCustomResponse,
+  getRequestBodyCaptureDecision,
+  getRequestBodySize,
   jsonifyIfPossible,
-  readRequestBody,
-  shouldCaptureRequestBody,
+  normalizeMethod,
+  REQUEST_BODY_SIZE_LIMIT,
+  RequestBodyCaptureDecision,
+  RequestBodySnapshot,
 } from '../utils';
+
+interface XhrBodyCapture {
+  decision: RequestBodyCaptureDecision;
+  snapshot: RequestBodySnapshot;
+}
 
 interface XMLHttpRequestWithMeta extends XMLHttpRequest {
   startTime: number;
@@ -15,34 +25,53 @@ interface XMLHttpRequestWithMeta extends XMLHttpRequest {
   requestHeaders: NetworkHeaders;
   requestData: unknown;
   url: string;
+  requestBodyCapture?: XhrBodyCapture;
 }
 
-const getXhrRequestBodyBlob = async (body: unknown): Promise<Blob> => {
-  if (body === undefined || body === null) {
-    return new Blob([]);
+const noBody = (): { stream: null } => ({ stream: null });
+
+// Native send() copies the body, so a caller may reuse its buffer afterwards: copy what is sent now.
+const snapshotXhrBody = (body: unknown): RequestBodySnapshot => {
+  const knownSize = getRequestBodySize(body);
+  if (body === undefined || body === null || knownSize > REQUEST_BODY_SIZE_LIMIT) {
+    return { knownSize, open: noBody };
   }
 
-  if (typeof Document !== 'undefined' && body instanceof Document) {
-    return new Blob([new XMLSerializer().serializeToString(body)]);
+  const isDocument = typeof Document !== 'undefined' && body instanceof Document;
+  let copy: BodyInit;
+  if (isDocument) {
+    copy = new XMLSerializer().serializeToString(body);
+  } else if (typeof body === 'string' || body instanceof Blob) {
+    copy = body;
+  } else if (body instanceof URLSearchParams) {
+    copy = new URLSearchParams(body);
+  } else if (body instanceof FormData) {
+    const formData = new FormData();
+    body.forEach((value, name) => formData.append(name, value));
+    copy = formData;
+  } else if (body instanceof ArrayBuffer) {
+    copy = body.slice(0);
+  } else if (ArrayBuffer.isView(body)) {
+    copy = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+  } else {
+    copy = String(body);
   }
 
-  if (
-    typeof body === 'string' ||
-    body instanceof URLSearchParams ||
-    body instanceof Blob ||
-    body instanceof FormData ||
-    body instanceof ArrayBuffer ||
-    ArrayBuffer.isView(body)
-  ) {
-    return new Response(body as BodyInit).blob();
-  }
-
-  return new Blob([String(body)]);
+  return {
+    knownSize,
+    open: () => {
+      const response = new Response(copy);
+      return {
+        stream: response.body,
+        contentType: isDocument ? undefined : response.headers.get('content-type') || undefined,
+      };
+    },
+  };
 };
 
 const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promise<void> {
   if (this.readyState === 4) {
-    const { interceptor, overrideResponse, captureRequestBody } = getInterceptRecordForUrl(this.url) || {};
+    const { interceptor, overrideResponse } = getInterceptRecordForUrl(this.url) || {};
 
     if (!interceptor) {
       return;
@@ -62,6 +91,7 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       });
 
     const responseType = this.responseType;
+    const bodyCapture = this.requestBodyCapture;
     let requestData: unknown;
 
     if (this.method === 'POST') {
@@ -70,12 +100,7 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       requestData = convertSearchParamsToJSON(this.url);
     }
 
-    let requestBody: NetworkRequestBody;
-    if (shouldCaptureRequestBody(this.method, captureRequestBody)) {
-      const body = this.requestData;
-      requestBody = await readRequestBody(body, () => getXhrRequestBodyBlob(body));
-    }
-
+    // read every field before awaiting: the page may open() this XHR again meanwhile
     const interceptorArgs: NetworkInterceptorArgs = {
       api: ApiType.XHR,
       responseTime,
@@ -83,7 +108,6 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       url: this.url,
       requestHeaders: this.requestHeaders,
       requestData,
-      ...(requestBody && { requestBody }),
       responseType: this.responseType,
       response: this.response,
       responseURL: this.responseURL,
@@ -94,10 +118,18 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       contentType: responseHeaders['content-type'],
     };
 
+    if (bodyCapture) {
+      const requestBody = await captureRequestBody(bodyCapture.decision, bodyCapture.snapshot);
+      if (requestBody) {
+        interceptorArgs.requestBody = requestBody;
+      }
+    }
+
     // if response is not to be overridden, do not wait for interceptor to finish execution
     if (!overrideResponse) {
-      if (this.response instanceof Blob) {
-        this.response.text().then((responseText) => {
+      const { response } = interceptorArgs;
+      if (response instanceof Blob) {
+        response.text().then((responseText) => {
           interceptor({
             ...interceptorArgs,
             response: responseText,
@@ -157,7 +189,8 @@ Object.entries(XHR).map(([key, val]) => {
 
 const open = XMLHttpRequest.prototype.open;
 XMLHttpRequest.prototype.open = function (method: string, url: string) {
-  this.method = method;
+  this.method = normalizeMethod(method);
+  this.requestBodyCapture = undefined;
   this.startTime = performance.now();
   this.url = getAbsoluteUrl(url);
   open.apply(this, arguments);
@@ -166,6 +199,16 @@ XMLHttpRequest.prototype.open = function (method: string, url: string) {
 const send = XMLHttpRequest.prototype.send;
 XMLHttpRequest.prototype.send = function (data: unknown) {
   this.requestData = data;
+  this.requestBodyCapture = undefined;
+  try {
+    const { interceptor, captureRequestBody } = getInterceptRecordForUrl(this.url) || {};
+    const decision = interceptor ? getRequestBodyCaptureDecision(this.method, this.url, captureRequestBody) : false;
+    if (decision !== false) {
+      this.requestBodyCapture = { decision, snapshot: snapshotXhrBody(data) };
+    }
+  } catch (e) {
+    // capture must never stop the request
+  }
   send.apply(this, arguments);
 };
 
