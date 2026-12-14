@@ -1,15 +1,22 @@
-import { NetworkInterceptor } from './types';
+import { NetworkInterceptOptions, NetworkInterceptor } from './types';
 
 export interface InterceptRecord {
   urlPattern: RegExp;
   interceptor: NetworkInterceptor;
   overrideResponse: boolean;
+  captureRequestBody: boolean;
 }
 
 const records: InterceptRecord[] = [];
 
-export const addInterceptor = (urlPattern: RegExp, interceptor: NetworkInterceptor, overrideResponse = false): void => {
-  records.unshift({ urlPattern, interceptor, overrideResponse });
+export const addInterceptor = (
+  urlPattern: RegExp,
+  interceptor: NetworkInterceptor,
+  options: boolean | NetworkInterceptOptions = false,
+): void => {
+  const { overrideResponse = false, captureRequestBody = false } =
+    typeof options === 'object' && options !== null ? options : { overrideResponse: !!options };
+  records.unshift({ urlPattern, interceptor, overrideResponse, captureRequestBody });
 };
 
 export const getInterceptRecordForUrl = (url: string): InterceptRecord => {

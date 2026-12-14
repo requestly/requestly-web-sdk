@@ -1,12 +1,14 @@
 import { getInterceptRecordForUrl } from '../interceptors';
-import { ApiType, NetworkInterceptorArgs } from '../types';
+import { ApiType, NetworkInterceptorArgs, NetworkRequestBody } from '../types';
 import {
   convertSearchParamsToJSON,
   getAbsoluteUrl,
   getCustomResponse,
   isJsonResponse,
+  isRequestBodyCapturable,
   jsonifyIfPossible,
   parseHeaders,
+  readRequestBody,
 } from '../utils';
 
 const getInterceptorArgs = async (
@@ -14,10 +16,16 @@ const getInterceptorArgs = async (
   request: Request,
   response: Response,
   responseTime: number,
+  requestBodySource?: unknown,
 ): Promise<NetworkInterceptorArgs> => {
   const method = request.method;
   const requestHeaders = parseHeaders(request.headers);
   let requestData: unknown;
+  let requestBody: NetworkRequestBody;
+
+  if (requestBodySource !== undefined && isRequestBodyCapturable(method)) {
+    requestBody = await readRequestBody(requestBodySource, () => request.clone().blob());
+  }
 
   if (method === 'POST') {
     requestData = jsonifyIfPossible(await request.text());
@@ -35,6 +43,7 @@ const getInterceptorArgs = async (
     url,
     requestHeaders,
     requestData,
+    ...(requestBody && { requestBody }),
     response: responseData,
     responseURL: response.url,
     responseJSON: responseDataAsJson,
@@ -64,21 +73,26 @@ fetch = async (resource: RequestInfo, initOptions: RequestInit = {}) => {
   const originalResponse = await getOriginalResponse();
   const responseTime = Math.floor(performance.now() - startTime);
 
-  const { interceptor, overrideResponse } = getInterceptRecordForUrl(url) || {};
+  const { interceptor, overrideResponse, captureRequestBody } = getInterceptRecordForUrl(url) || {};
 
   if (!interceptor) {
     return originalResponse;
   }
 
   const response = originalResponse.clone();
+  let requestBodySource: unknown;
+
+  if (captureRequestBody) {
+    requestBodySource = initOptions?.body ?? (resource instanceof Request ? resource : null);
+  }
 
   if (!overrideResponse) {
     // do not wait for interceptor to finish execution
-    getInterceptorArgs(url, request, response, responseTime).then(interceptor);
+    getInterceptorArgs(url, request, response, responseTime, requestBodySource).then(interceptor);
     return originalResponse;
   }
 
-  const interceptorArgs = await getInterceptorArgs(url, request, response, responseTime);
+  const interceptorArgs = await getInterceptorArgs(url, request, response, responseTime, requestBodySource);
   const customResponse = await getCustomResponse(interceptor, interceptorArgs, isJsonResponse(response));
 
   if (!customResponse) {

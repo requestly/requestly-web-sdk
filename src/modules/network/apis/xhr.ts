@@ -1,6 +1,13 @@
 import { getInterceptRecordForUrl } from '../interceptors';
-import { ApiType, NetworkHeaders, NetworkInterceptorArgs } from '../types';
-import { convertSearchParamsToJSON, getAbsoluteUrl, getCustomResponse, jsonifyIfPossible } from '../utils';
+import { ApiType, NetworkHeaders, NetworkInterceptorArgs, NetworkRequestBody } from '../types';
+import {
+  convertSearchParamsToJSON,
+  getAbsoluteUrl,
+  getCustomResponse,
+  isRequestBodyCapturable,
+  jsonifyIfPossible,
+  readRequestBody,
+} from '../utils';
 
 interface XMLHttpRequestWithMeta extends XMLHttpRequest {
   startTime: number;
@@ -10,9 +17,32 @@ interface XMLHttpRequestWithMeta extends XMLHttpRequest {
   url: string;
 }
 
+const getXhrRequestBodyBlob = async (body: unknown): Promise<Blob> => {
+  if (body === undefined || body === null) {
+    return new Blob([]);
+  }
+
+  if (typeof Document !== 'undefined' && body instanceof Document) {
+    return new Blob([new XMLSerializer().serializeToString(body)]);
+  }
+
+  if (
+    typeof body === 'string' ||
+    body instanceof URLSearchParams ||
+    body instanceof Blob ||
+    body instanceof FormData ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body)
+  ) {
+    return new Response(body as BodyInit).blob();
+  }
+
+  return new Blob([String(body)]);
+};
+
 const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promise<void> {
   if (this.readyState === 4) {
-    const { interceptor, overrideResponse } = getInterceptRecordForUrl(this.url) || {};
+    const { interceptor, overrideResponse, captureRequestBody } = getInterceptRecordForUrl(this.url) || {};
 
     if (!interceptor) {
       return;
@@ -40,6 +70,12 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       requestData = convertSearchParamsToJSON(this.url);
     }
 
+    let requestBody: NetworkRequestBody;
+    if (captureRequestBody && isRequestBodyCapturable(this.method)) {
+      const body = this.requestData;
+      requestBody = await readRequestBody(body, () => getXhrRequestBodyBlob(body));
+    }
+
     const interceptorArgs: NetworkInterceptorArgs = {
       api: ApiType.XHR,
       responseTime,
@@ -47,6 +83,7 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       url: this.url,
       requestHeaders: this.requestHeaders,
       requestData,
+      ...(requestBody && { requestBody }),
       responseType: this.responseType,
       response: this.response,
       responseURL: this.responseURL,

@@ -4,10 +4,13 @@
 
 ```javascript
 Requestly.Network.intercept(urlPattern, callback, overrideResponse);
+// or
+Requestly.Network.intercept(urlPattern, callback, { overrideResponse, captureRequestBody });
 ```
 
 Invokes `callback` whenever a request URL matches `urlPattern` regex. 
 If `overrideResponse` is passed as `true`, the return value from `callback` will be used to override the response.
+If `captureRequestBody` is passed as `true`, `callback` also receives the request body as `requestBody` for every method except GET and HEAD. It is off by default, and `requestData` is the same either way.
 
 Example usage:
 ```javascript
@@ -36,6 +39,7 @@ All properties in `args` object received in `intercept` method callback:
 | url | Request URL |
 | requestHeaders | A JSON object denoting key-value pairs where key is request header name and value is header value |
 | requestData | Request payload. In case of GET request, it will be a JSON object denoting query parameters in URL |
+| requestBody | Only with `captureRequestBody`, for methods other than GET and HEAD. An object `{ text, size, error }`: `text` is the body as text and `size` its size in bytes. Bodies over 2 MB are not read: `text` is absent, `size` is set and `error` is `"too_large"`. A body that cannot be read without consuming it (a `ReadableStream`), or fails to read, has only `error: "unreadable"`. |
 | responseHeaders | A JSON object denoting key-value pairs where key is response header name and value is header value |
 | responseType | Type of data contained in response. This is available only in case of [XMLHttpRequest](https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/responseType). |
 | contentType | Response header [Content-Type](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Type) |

@@ -1,4 +1,10 @@
-import { CustomResponse, NetworkInterceptor, NetworkInterceptorArgs } from './types';
+import {
+  CustomResponse,
+  NetworkInterceptor,
+  NetworkInterceptorArgs,
+  NetworkRequestBody,
+  RequestBodyErrorCode,
+} from './types';
 
 export const getAbsoluteUrl = (url: string): string => {
   const dummyLink = document.createElement('a');
@@ -92,4 +98,65 @@ export const getCustomResponse = async (
 
 export const isJsonResponse = (response: Response): boolean => {
   return response.headers.get('content-type')?.indexOf('application/json') !== -1;
+};
+
+export const REQUEST_BODY_SIZE_LIMIT = 2 * 1024 * 1024;
+
+export const isRequestBodyCapturable = (method: string): boolean => {
+  return !['GET', 'HEAD'].includes(String(method || 'GET').toUpperCase());
+};
+
+const getRequestBodySize = (body: unknown): number | undefined => {
+  if (body === undefined || body === null) {
+    return 0;
+  }
+
+  if (typeof body === 'string') {
+    return new Blob([body]).size;
+  }
+
+  if (body instanceof URLSearchParams) {
+    return new Blob([body.toString()]).size;
+  }
+
+  if (body instanceof Blob) {
+    return body.size;
+  }
+
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    return body.byteLength;
+  }
+
+  if (body instanceof FormData) {
+    // lower bound of the multipart size, so that a large upload is never read only to be dropped
+    let size = 0;
+    body.forEach((value, name) => {
+      size += name.length + (typeof value === 'string' ? value.length : value.size);
+    });
+    return size;
+  }
+
+  return undefined;
+};
+
+export const readRequestBody = async (body: unknown, getBlob: () => Promise<Blob>): Promise<NetworkRequestBody> => {
+  try {
+    if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
+      return { error: RequestBodyErrorCode.UNREADABLE };
+    }
+
+    const knownSize = getRequestBodySize(body);
+    if (knownSize > REQUEST_BODY_SIZE_LIMIT) {
+      return { size: knownSize, error: RequestBodyErrorCode.TOO_LARGE };
+    }
+
+    const blob = await getBlob();
+    if (blob.size > REQUEST_BODY_SIZE_LIMIT) {
+      return { size: blob.size, error: RequestBodyErrorCode.TOO_LARGE };
+    }
+
+    return { text: await blob.text(), size: blob.size };
+  } catch (e) {
+    return { error: RequestBodyErrorCode.UNREADABLE };
+  }
 };
