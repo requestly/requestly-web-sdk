@@ -106,6 +106,18 @@ export const isRequestBodyCapturable = (method: string): boolean => {
   return !['GET', 'HEAD'].includes(String(method || 'GET').toUpperCase());
 };
 
+export const shouldCaptureRequestBody = (method: string, captureRequestBody: boolean | (() => boolean)): boolean => {
+  if (!captureRequestBody || !isRequestBodyCapturable(method)) {
+    return false;
+  }
+
+  try {
+    return typeof captureRequestBody === 'function' ? !!captureRequestBody() : true;
+  } catch (e) {
+    return false;
+  }
+};
+
 const getRequestBodySize = (body: unknown): number | undefined => {
   if (body === undefined || body === null) {
     return 0;

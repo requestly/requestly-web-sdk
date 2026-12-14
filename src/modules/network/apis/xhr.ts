@@ -4,9 +4,9 @@ import {
   convertSearchParamsToJSON,
   getAbsoluteUrl,
   getCustomResponse,
-  isRequestBodyCapturable,
   jsonifyIfPossible,
   readRequestBody,
+  shouldCaptureRequestBody,
 } from '../utils';
 
 interface XMLHttpRequestWithMeta extends XMLHttpRequest {
@@ -71,7 +71,7 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
     }
 
     let requestBody: NetworkRequestBody;
-    if (captureRequestBody && isRequestBodyCapturable(this.method)) {
+    if (shouldCaptureRequestBody(this.method, captureRequestBody)) {
       const body = this.requestData;
       requestBody = await readRequestBody(body, () => getXhrRequestBodyBlob(body));
     }

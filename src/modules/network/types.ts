@@ -7,7 +7,7 @@ export type NetworkHeaders = Record<string, string>;
 
 export interface NetworkInterceptOptions {
   overrideResponse?: boolean;
-  captureRequestBody?: boolean;
+  captureRequestBody?: boolean | (() => boolean);
 }
 
 export enum RequestBodyErrorCode {

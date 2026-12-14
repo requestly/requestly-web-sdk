@@ -10,7 +10,7 @@ Requestly.Network.intercept(urlPattern, callback, { overrideResponse, captureReq
 
 Invokes `callback` whenever a request URL matches `urlPattern` regex. 
 If `overrideResponse` is passed as `true`, the return value from `callback` will be used to override the response.
-If `captureRequestBody` is passed as `true`, `callback` also receives the request body as `requestBody` for every method except GET and HEAD. It is off by default, and `requestData` is the same either way.
+If `captureRequestBody` is passed as `true`, `callback` also receives the request body as `requestBody` for every method except GET and HEAD. It can also be a function returning a boolean: it is called for each such request before the body is read, and when it returns `false` the body is not read and `requestBody` is absent. It is off by default, and `requestData` is the same either way.
 
 Example usage:
 ```javascript

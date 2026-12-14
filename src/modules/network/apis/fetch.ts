@@ -5,10 +5,10 @@ import {
   getAbsoluteUrl,
   getCustomResponse,
   isJsonResponse,
-  isRequestBodyCapturable,
   jsonifyIfPossible,
   parseHeaders,
   readRequestBody,
+  shouldCaptureRequestBody,
 } from '../utils';
 
 const getInterceptorArgs = async (
@@ -23,7 +23,7 @@ const getInterceptorArgs = async (
   let requestData: unknown;
   let requestBody: NetworkRequestBody;
 
-  if (requestBodySource !== undefined && isRequestBodyCapturable(method)) {
+  if (requestBodySource !== undefined) {
     requestBody = await readRequestBody(requestBodySource, () => request.clone().blob());
   }
 
@@ -82,7 +82,7 @@ fetch = async (resource: RequestInfo, initOptions: RequestInit = {}) => {
   const response = originalResponse.clone();
   let requestBodySource: unknown;
 
-  if (captureRequestBody) {
+  if (shouldCaptureRequestBody(request.method, captureRequestBody)) {
     requestBodySource = initOptions?.body ?? (resource instanceof Request ? resource : null);
   }
 

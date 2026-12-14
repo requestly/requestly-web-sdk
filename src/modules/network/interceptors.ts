@@ -4,7 +4,7 @@ export interface InterceptRecord {
   urlPattern: RegExp;
   interceptor: NetworkInterceptor;
   overrideResponse: boolean;
-  captureRequestBody: boolean;
+  captureRequestBody: boolean | (() => boolean);
 }
 
 const records: InterceptRecord[] = [];
