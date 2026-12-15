@@ -1,5 +1,5 @@
 import { getInterceptRecordForUrl } from '../interceptors';
-import { ApiType, NetworkHeaders, NetworkInterceptorArgs } from '../types';
+import { ApiType, NetworkHeaders, NetworkInterceptorArgs, NetworkRequestBody, RequestBodyErrorCode } from '../types';
 import {
   captureRequestBody,
   convertSearchParamsToJSON,
@@ -10,13 +10,12 @@ import {
   jsonifyIfPossible,
   normalizeMethod,
   REQUEST_BODY_SIZE_LIMIT,
-  RequestBodyCaptureDecision,
   RequestBodySnapshot,
 } from '../utils';
 
 interface XhrBodyCapture {
-  decision: RequestBodyCaptureDecision;
-  snapshot: RequestBodySnapshot;
+  result: Promise<NetworkRequestBody | undefined>;
+  settled: boolean;
 }
 
 interface XMLHttpRequestWithMeta extends XMLHttpRequest {
@@ -106,7 +105,7 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
       responseTime,
       method: this.method,
       url: this.url,
-      requestHeaders: this.requestHeaders,
+      requestHeaders: { ...this.requestHeaders },
       requestData,
       responseType: this.responseType,
       response: this.response,
@@ -119,7 +118,11 @@ const onReadyStateChange = async function (this: XMLHttpRequestWithMeta): Promis
     };
 
     if (bodyCapture) {
-      const requestBody = await captureRequestBody(bodyCapture.decision, bodyCapture.snapshot);
+      // an override must be in place before the page's own readystatechange and load listeners run
+      const requestBody =
+        overrideResponse && !bodyCapture.settled
+          ? { error: RequestBodyErrorCode.UNREADABLE }
+          : await bodyCapture.result;
       if (requestBody) {
         interceptorArgs.requestBody = requestBody;
       }
@@ -201,10 +204,17 @@ XMLHttpRequest.prototype.send = function (data: unknown) {
   this.requestData = data;
   this.requestBodyCapture = undefined;
   try {
-    const { interceptor, captureRequestBody } = getInterceptRecordForUrl(this.url) || {};
-    const decision = interceptor ? getRequestBodyCaptureDecision(this.method, this.url, captureRequestBody) : false;
+    const { interceptor, captureRequestBody: captureOption } = getInterceptRecordForUrl(this.url) || {};
+    const decision = interceptor ? getRequestBodyCaptureDecision(this.method, this.url, captureOption) : false;
     if (decision !== false) {
-      this.requestBodyCapture = { decision, snapshot: snapshotXhrBody(data) };
+      const capture: XhrBodyCapture = {
+        result: captureRequestBody(decision, snapshotXhrBody(data)),
+        settled: false,
+      };
+      capture.result.then(() => {
+        capture.settled = true;
+      });
+      this.requestBodyCapture = capture;
     }
   } catch (e) {
     // capture must never stop the request
